@@ -14,6 +14,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Queue;
 import java.util.UUID;
+import java.util.List;
+import java.util.ArrayList;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -60,6 +62,10 @@ public class JobManager {
 
     public Optional<ExecutionJob> getJob(String jobId) {
         return Optional.ofNullable(jobStore.get(jobId));
+    }
+
+    public List<ExecutionJob> getAllJobs() {
+        return new ArrayList<>(jobStore.values());
     }
 
     @Scheduled(fixedDelayString = "1000") // Run every second
