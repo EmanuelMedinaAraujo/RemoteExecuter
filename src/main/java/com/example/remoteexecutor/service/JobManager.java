@@ -89,7 +89,7 @@ public class JobManager {
             while (true) {
                 int current = currentlyUsedCpus.get();
                 if (current + required > maxCpus) {
-                    // Not enough resources right now
+                    // Not enough CPUs available
                     return;
                 }
                 
