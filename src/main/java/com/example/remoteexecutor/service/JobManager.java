@@ -6,7 +6,6 @@ import com.example.remoteexecutor.model.ExecutionStatus;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
 import java.time.Instant;
@@ -19,6 +18,7 @@ import java.util.ArrayList;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 @Service
 @Slf4j
@@ -33,14 +33,38 @@ public class JobManager {
     private int maxCpus;
 
     private final AtomicInteger currentlyUsedCpus = new AtomicInteger(0);
+    private final AtomicReference<ManagerState> currentState = new AtomicReference<>(ManagerState.WAITING_FOR_JOBS);
+
+    public enum ManagerState {
+        WAITING_FOR_JOBS,
+        EXECUTING_JOBS,
+        WAITING_FOR_RESOURCES
+    }
+
+    public ManagerState getCurrentState() {
+        return currentState.get();
+    }
 
     public String submitJob(ExecutionRequest request) {
+        String jobId = UUID.randomUUID().toString();
+        
         if (request.getCpuCount() > maxCpus) {
-            throw new IllegalArgumentException("Requested CPU count " + request.getCpuCount() + 
+            ExecutionJob job = ExecutionJob.builder()
+                    .id(jobId)
+                    .script(request.getScript())
+                    .requiredCpus(request.getCpuCount())
+                    .status(ExecutionStatus.FAILED)
+                    .errorMessage("Requested CPU count " + request.getCpuCount() + " exceeds maximum capacity " + maxCpus)
+                    .createdAt(Instant.now())
+                    .finishedAt(Instant.now())
+                    .build();
+            jobStore.put(jobId, job);
+            log.warn("Job {} failed immediately: requested {} CPUs, max is {}", jobId, request.getCpuCount(), maxCpus);
+
+            throw new IllegalArgumentException("Requested CPU count " + request.getCpuCount() +
                     " exceeds maximum capacity " + maxCpus);
         }
 
-        String jobId = UUID.randomUUID().toString();
         ExecutionJob job = ExecutionJob.builder()
                 .id(jobId)
                 .script(request.getScript())
@@ -68,42 +92,51 @@ public class JobManager {
         return new ArrayList<>(jobStore.values());
     }
 
-    @Scheduled(fixedDelayString = "1000") // Run every second
-    public void tryScheduleNextJobs() {
-        // Look at the head of the queue without removing it yet
-        String nextJobId = jobQueue.peek();
-        
-        while (nextJobId != null) {
+    public synchronized void tryScheduleNextJobs() {
+        while (true) {
+            String nextJobId = jobQueue.peek();
+            if (nextJobId == null) {
+                if (currentlyUsedCpus.get() > 0) {
+                    changeState(ManagerState.EXECUTING_JOBS);
+                } else {
+                    changeState(ManagerState.WAITING_FOR_JOBS);
+                }
+                return;
+            }
+
             ExecutionJob job = jobStore.get(nextJobId);
             
             // Should not happen, but just in case
             if (job == null || job.getStatus() != ExecutionStatus.QUEUED) {
                 jobQueue.poll(); 
-                nextJobId = jobQueue.peek();
                 continue;
             }
 
             int required = job.getRequiredCpus();
             
-            // Check if we have enough capacity
+            // Try to acquire CPUs atomically
             while (true) {
                 int current = currentlyUsedCpus.get();
                 if (current + required > maxCpus) {
-                    // Not enough CPUs available
-                    return;
+                    changeState(ManagerState.WAITING_FOR_RESOURCES);
+                    return; // Not enough capacity
                 }
                 
-                // Try to acquire CPUs atomically
                 if (currentlyUsedCpus.compareAndSet(current, current + required)) {
-                    // Successfully acquired resources
-                    jobQueue.poll(); // Remove from queue
-                    startJob(job);
                     break;
                 }
             }
-            
-            // Proceed to the next job in the queue
-            nextJobId = jobQueue.peek();
+
+            // Successfully acquired resources
+            jobQueue.poll();
+            startJob(job);
+        }
+    }
+
+    private void changeState(ManagerState newState) {
+        ManagerState oldState = currentState.getAndSet(newState);
+        if (oldState != newState) {
+            log.info("JobManager state changed from {} to {}", oldState, newState);
         }
     }
 

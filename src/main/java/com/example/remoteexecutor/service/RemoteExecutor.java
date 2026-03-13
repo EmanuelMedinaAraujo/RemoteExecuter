@@ -4,6 +4,7 @@ import com.example.remoteexecutor.model.ExecutionJob;
 import com.jcraft.jsch.ChannelExec;
 import com.jcraft.jsch.JSch;
 import com.jcraft.jsch.Session;
+import jakarta.annotation.PreDestroy;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Async;
@@ -32,6 +33,55 @@ public class RemoteExecutor {
     @Value("${executor.ssh.private-key:}")
     private String privateKeyPath;
 
+    private Session cachedSession;
+    private final Object sessionLock = new Object();
+    private int activeJobs = 0;
+
+    private Session getSession() throws Exception {
+        synchronized (sessionLock) {
+            if (cachedSession != null && cachedSession.isConnected()) {
+                activeJobs++;
+                return cachedSession;
+            }
+
+            log.info("Establishing new SSH session to {}@{}", username, host);
+            JSch jsch = new JSch();
+
+            if (privateKeyPath != null && !privateKeyPath.isEmpty()) {
+                jsch.addIdentity(privateKeyPath);
+            }
+
+            cachedSession = jsch.getSession(username, host, port);
+
+            if (password != null && !password.isEmpty()) {
+                cachedSession.setPassword(password);
+            }
+
+            // For simplicity, bypass host key checking (not recommended for production)
+            Properties config = new Properties();
+            config.put("StrictHostKeyChecking", "no");
+            cachedSession.setConfig(config);
+
+            log.debug("Connecting SSH session...");
+            cachedSession.connect(10000); // 10s timeout
+            log.debug("SSH session connected successfully.");
+
+            activeJobs++;
+            return cachedSession;
+        }
+    }
+
+    private void releaseSession() {
+        synchronized (sessionLock) {
+            activeJobs--;
+            if (activeJobs == 0 && cachedSession != null && cachedSession.isConnected()) {
+                log.info("No more active jobs. Disconnecting cached SSH session.");
+                cachedSession.disconnect();
+                cachedSession = null;
+            }
+        }
+    }
+
     @Async
     public CompletableFuture<Void> execute(ExecutionJob job) {
         log.info("Executing job {} on remote host {}", job.getId(), host);
@@ -39,26 +89,8 @@ public class RemoteExecutor {
         ChannelExec channel = null;
 
         try {
-            JSch jsch = new JSch();
-            
-            if (privateKeyPath != null && !privateKeyPath.isEmpty()) {
-                jsch.addIdentity(privateKeyPath);
-            }
-
-            session = jsch.getSession(username, host, port);
-            
-            if (password != null && !password.isEmpty()) {
-                session.setPassword(password);
-            }
-
-            // For simplicity, bypass host key checking (not recommended for production)
-            Properties config = new Properties();
-            config.put("StrictHostKeyChecking", "no");
-            session.setConfig(config);
-
-            log.debug("Connecting session for job {}...", job.getId());
-            session.connect(10000); // 10s timeout
-            log.debug("Session connected for job {}", job.getId());
+            session = getSession();
+            log.debug("Session retrieved for job {}", job.getId());
 
             channel = (ChannelExec) session.openChannel("exec");
             channel.setCommand(job.getScript());
@@ -76,22 +108,22 @@ public class RemoteExecutor {
                 while (in.available() > 0) {
                     int i = in.read(tmp, 0, 1024);
                     if (i < 0) break;
-                    // Ignoring standard output per requirements
+                    // Ignoring standard output. May be used later.
                 }
                 while (err.available() > 0) {
                     int i = err.read(tmp, 0, 1024);
                     if (i < 0) break;
-                    // Ignoring error output
+                    // Ignoring error output for now. May be used later.
                 }
-                
+
                 if (channel.isClosed()) {
                     if (in.available() > 0) continue;
                     log.debug("exit-status for job {}: {}", job.getId(), channel.getExitStatus());
                     break;
                 }
-                
+
                 try {
-                    Thread.sleep(1000);
+                    Thread.sleep(500);
                 } catch (Exception ee) {
                     Thread.currentThread().interrupt();
                     throw new RuntimeException("Thread interrupted while waiting for command execution", ee);
@@ -114,8 +146,19 @@ public class RemoteExecutor {
             if (channel != null && channel.isConnected()) {
                 channel.disconnect();
             }
-            if (session != null && session.isConnected()) {
-                session.disconnect();
+            if (session != null) {
+                releaseSession();
+            }
+        }
+    }
+
+    @PreDestroy
+    public void cleanup() {
+        synchronized (sessionLock) {
+            if (cachedSession != null && cachedSession.isConnected()) {
+                log.info("Disconnecting cached SSH session during shutdown...");
+                cachedSession.disconnect();
+                cachedSession = null;
             }
         }
     }

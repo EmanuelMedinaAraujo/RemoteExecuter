@@ -42,6 +42,11 @@ public class JobController {
         return ResponseEntity.ok(jobManager.getAllJobs());
     }
 
+    @GetMapping("/state")
+    public ResponseEntity<JobManager.ManagerState> getManagerState() {
+        return ResponseEntity.ok(jobManager.getCurrentState());
+    }
+
     @GetMapping("/{id}")
     public ResponseEntity<ExecutionStatus> getJobStatus(@PathVariable String id) {
         Optional<ExecutionJob> jobOptional = jobManager.getJob(id);
