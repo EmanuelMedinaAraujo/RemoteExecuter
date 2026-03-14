@@ -38,25 +38,12 @@ Write-Output "Job ID: $jobId"
 ```
 
 ### 2. Submit a Job from a Local File
-If you have a local script file (e.g., `myscript.sh`), you can read its contents and send it as a job. This approach safely escapes newlines and quotes.
+If you have a local script file (e.g., `test-script.sh`), you can read its contents and send it as a job. This approach safely escapes newlines and quotes. Copy and paste this single block into PowerShell:
 
-**1. Create a variable with the file content:**
 ```powershell
-$scriptContent = Get-Content -Raw -Path .\myscript.sh
-```
-
-**2. Create the JSON payload dynamically:**
-```powershell
-$body = @{
-    script = $scriptContent
-    cpuCount = 4
-} | ConvertTo-Json
-```
-
-**3. Submit the job:**
-```powershell
+$scriptContent = [System.IO.File]::ReadAllText("$PWD\test-script.sh")
+$body = ConvertTo-Json -InputObject @{ script = $scriptContent; cpuCount = 4 } -Compress
 $jobId = Invoke-RestMethod -Uri "http://localhost:8080/api/jobs" -Method POST -ContentType "application/json" -Body $body
-
 Write-Output "Job ID: $jobId"
 ```
 
